@@ -1,3 +1,5 @@
+import Auth from "./Auth.jsx";
+import { supabase } from "./supabase.js";
 import React, {
   useState,
   useContext,
@@ -53,31 +55,123 @@ export const rs = (n) =>
   "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
 import { source } from "./market.mjs";
+async function apiFetch(url, options = {}) {
+  const {
+    data: { session },
+    error,
+  } = await supabase.auth.getSession();
+
+  if (error) throw error;
+
+  if (!session) {
+    throw new Error("Please sign in again.");
+  }
+
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      ...options.headers,
+      Authorization: `Bearer ${session.access_token}`,
+    },
+  });
+
+  const contentType =
+    response.headers.get("content-type") || "";
+
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      `API returned HTML instead of JSON: ${url}`
+    );
+  }
+
+  return response;
+}
 function Session() {
+  const [user, setUser] = useState(undefined);
   const [session, start] = useState(null);
   const [failure, fail] = useState("");
+
   useEffect(() => {
-    fetch("/api/demo")
-      .then(async (r) => {
-        if (!r.ok)
-          throw Error(
-            r.status === 401
-              ? "Sign in to access your demo"
-              : "Database unavailable",
-          );
-        start(await r.json());
-      })
-      .catch((e) => fail(e.message));
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(
+      (_event, currentSession) => {
+        setUser(currentSession?.user?.id ?? null);
+
+        if (!currentSession) {
+          start(null);
+          fail("");
+        }
+      }
+    );
+
+    return () => subscription.unsubscribe();
   }, []);
-  if (!session)
+
+  useEffect(() => {
+    if (!user) return;
+
+    let active = true;
+
+    start(null);
+    fail("");
+
+    async function load() {
+      try {
+        const response = await apiFetch("/api/demo");
+        const result = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            result.error || "Database unavailable"
+          );
+        }
+
+        if (active) start(result);
+      } catch (error) {
+        if (active) fail(error.message);
+      }
+    }
+
+    load();
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  if (user === undefined) {
+    return (
+      <main className="wrap">
+        Checking authentication…
+      </main>
+    );
+  }
+
+  if (!user) return <Auth />;
+
+  if (failure) {
     return (
       <main className="wrap">
         <h1>KisaanSetu</h1>
-        {failure || "Opening your farm stand…"}
-        {failure && <button onClick={() => location.reload()}>Retry</button>}
+        <p>{failure}</p>
+
+        <button onClick={() => location.reload()}>
+          Retry
+        </button>
       </main>
     );
-  return <App session={session} />;
+  }
+
+  if (!session) {
+    return (
+      <main className="wrap">
+        Opening your farm stand…
+      </main>
+    );
+  }
+
+  return <App key={user} session={session} />;
 }
 function Quote({ crop }) {
   const { feed } = useContext(State);
@@ -121,7 +215,7 @@ function App({ session }) {
   async function set(next) {
     status("Saving…");
     try {
-      const response = await fetch("/api/demo", {
+      const response = await apiFetch("/api/demo", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data: next, version }),
@@ -191,7 +285,20 @@ function App({ session }) {
       )}
       <div className="account">
         <div className="wrap between">
-          <span>{session.email || "Signed in"} · Private demo</span>
+          <span>{session.email}</span>
+
+<button
+  type="button"
+  onClick={async () => {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      window.alert(error.message);
+    }
+  }}
+>
+  Sign out
+</button>
           <a href={source} target="_blank" rel="noreferrer">
             {!feed
               ? "Checking mandi rates…"
